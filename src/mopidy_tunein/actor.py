@@ -53,6 +53,10 @@ class TuneInBackend(pykka.ThreadingActor, backend.Backend):
         self.library = TuneInLibrary(self)
         self.playback = TuneInPlayback(audio=audio, backend=self)
 
+    @override
+    def on_stop(self) -> None:
+        self._client.close()
+
 
 class TuneInLibrary(backend.LibraryProvider):
     backend: TuneInBackend
