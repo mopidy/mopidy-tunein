@@ -44,8 +44,8 @@ The following configuration values are available:
   to `true`.
 - `tunein/filter`: Limit the search results to `station` or `program`. Leave it
   blank to turn off filtering. Defaults to blank.
-- `tunein/timeout`: Milliseconds before giving up waiting for results. Defaults
-  to `5000`.
+- `tunein/timeout`: Milliseconds before giving up waiting for results. The
+  minimum is `1000`. Defaults to `5000`.
 - `tunein/formats`: The stream formats to ask TuneIn for, as a comma separated
   list. TuneIn leaves out the stations that it cannot give you in any of these
   formats. Defaults to `mp3, aac`. Set it to `mp3` if you do not have the

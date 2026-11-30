@@ -19,7 +19,7 @@ class Extension(ext.Extension):
     @override
     def get_config_schema(self) -> config.ConfigSchema:
         schema = super().get_config_schema()
-        schema["timeout"] = config.Integer(minimum=0)
+        schema["timeout"] = config.Integer(minimum=1000)
         schema["filter"] = config.String(optional=True, choices=("station", "program"))
         schema["formats"] = config.List(optional=True)
         schema["location"] = config.String(optional=True)

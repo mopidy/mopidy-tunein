@@ -38,7 +38,6 @@ class TuneInBackend(pykka.ThreadingActor, backend.Backend):
 
         self._client = get_httpx_client(config["proxy"])
         self._timeout = config["tunein"]["timeout"]
-        self._filter = config["tunein"]["filter"]
 
         self._scanner = scan.Scanner(
             timeout=config["tunein"]["timeout"], proxy_config=config["proxy"]
@@ -53,13 +52,14 @@ class TuneInBackend(pykka.ThreadingActor, backend.Backend):
         self.library = TuneInLibrary(self)
         self.playback = TuneInPlayback(audio=audio, backend=self)
 
+    @override
+    def on_stop(self) -> None:
+        self._client.close()
+
 
 class TuneInLibrary(backend.LibraryProvider):
     backend: TuneInBackend
     root_directory = Ref.directory(uri=Uri("tunein:root"), name="TuneIn")
-
-    def __init__(self, backend: TuneInBackend) -> None:
-        super().__init__(backend)
 
     @override
     def browse(self, uri: Uri) -> list[Ref]:
@@ -239,7 +239,7 @@ class TuneInPlayback(backend.PlaybackProvider):
             return None
         stream_uris = self.backend.tunein.tune(station)
         while stream_uris:
-            stream_uri = Uri(stream_uris.pop(0))
+            stream_uri = stream_uris.pop(0)
             logger.debug(f"Looking up URI: {stream_uri!r}")
             new_uri = self.unwrap_stream(stream_uri)
             if new_uri:

@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from xml.etree import ElementTree as ET
 
 import httpx
+from mopidy.types import Uri
 
 logger = logging.getLogger(__name__)
 
@@ -274,11 +275,11 @@ class TuneIn:
         self._client = client or httpx.Client(follow_redirects=True)
         self._timeout = timeout / 1000.0
         if filter_ in [TuneIn.ID_PROGRAM, TuneIn.ID_STATION]:
-            self._filter = f"&filter={filter_[0]}"
+            self._filter = filter_[0]
         else:
-            self._filter = ""
-        self._formats = f"&formats={','.join(formats)}" if formats else ""
-        self._location = f"&latlon={location}" if location else ""
+            self._filter = None
+        self._formats = ",".join(formats) if formats else None
+        self._location = location or None
         self._stations: dict[str, TuneInItem] = {}
 
     def reload(self) -> None:
@@ -327,18 +328,18 @@ class TuneIn:
         return results
 
     def categories(self, category: str = "") -> list[TuneInItem]:
+        params: dict[str, str]
         if category == "location":
-            args = "&id=r0"  # Annoying special case
+            params = {"id": "r0"}  # Annoying special case
         elif category == "language":
-            args = "&c=lang"
             return []  # TuneIn's API is a mess here, cba
         else:
-            args = "&c=" + category
-        if category == "local":
-            args += self._location
+            params = {"c": category}
+        if category == "local" and self._location:
+            params["latlon"] = self._location
 
         # Take a copy so we don't modify the cached data
-        results = list(self._tunein("Browse.ashx", args))
+        results = list(self._tunein("Browse.ashx", **params))
         if category in ("podcast", "local"):
             # Flatten the results!
             results = self._filter_results(self._flatten(results))
@@ -357,16 +358,14 @@ class TuneIn:
         return results
 
     def locations(self, location: str) -> list[TuneInItem]:
-        args = "&id=" + location
-        results = self._tunein("Browse.ashx", args)
+        results = self._tunein("Browse.ashx", id=location)
         # TODO: Support filters here
         return [x for x in results if x.get("type", "") == "link"]
 
     def _browse_page(self, guide_id: str, offset: int = 0) -> list[TuneInItem]:
-        args = "&id=" + guide_id
         if offset:
-            args += f"&offset={offset}"
-        return self._tunein("Browse.ashx", args)
+            return self._tunein("Browse.ashx", id=guide_id, offset=str(offset))
+        return self._tunein("Browse.ashx", id=guide_id)
 
     def _browse(self, section_name: str, guide_id: str) -> list[TuneInItem]:
         return self._filter_results(self._browse_page(guide_id), section_name)
@@ -396,8 +395,7 @@ class TuneIn:
         return self._browse("Show", guide_id)
 
     def episodes(self, guide_id: str) -> list[TuneInItem]:
-        args = f"&c=pbrowse&id={guide_id}"
-        results = self._tunein("Tune.ashx", args)
+        results = self._tunein("Tune.ashx", c="pbrowse", id=guide_id)
         return self._filter_results(results, "Topic")
 
     def _map_listing(self, listing: TuneInItem) -> TuneInItem:
@@ -414,45 +412,45 @@ class TuneIn:
 
     def _station_info(self, station_id: str) -> TuneInItem | None:
         logger.debug(f"Fetching info for station {station_id}")
-        args = f"&c=composite&detail=listing&id={station_id}"
-        results = self._tunein("Describe.ashx", args)
+        results = self._tunein(
+            "Describe.ashx", c="composite", detail="listing", id=station_id
+        )
         listings = self._filter_results(results, "Listing", self._map_listing)
         if listings:
             return listings[0]
         return None
 
-    def parse_stream_url(self, url: str) -> list[str]:
+    def parse_stream_url(self, url: str) -> list[Uri]:
         logger.debug(f"Extracting URIs from {url!r}")
         extension = urlparse(url).path[-4:]
         if extension in [".mp3", ".wma"]:
-            return [url]  # Catch these easy ones
-        results: list[str] = []
+            return [Uri(url)]  # Catch these easy ones
+        results: list[Uri] = []
         playlist_data, content_type = self._get_playlist(url) or (None, None)
         if playlist_data:
             parser = find_playlist_parser(extension, content_type)
             if parser:
                 try:
-                    results = [u for u in parser(playlist_data) if u and u != url]
+                    results = [Uri(u) for u in parser(playlist_data) if u and u != url]
                 except Exception as e:
                     logger.error(f"TuneIn playlist parsing failed {e}")
                 if not results:
                     playlist_str = playlist_data.decode(errors="ignore")
                     logger.debug(f"Parsing failure, malformed playlist: {playlist_str}")
         elif content_type:
-            results = [url]
+            results = [Uri(url)]
         logger.debug(f"Got {results}")
         return list(OrderedDict.fromkeys(results))
 
-    def tune(self, station: TuneInItem) -> list[str]:
+    def tune(self, station: TuneInItem) -> list[Uri]:
         logger.debug(f"Tuning station id {station['guide_id']}")
-        args = f"&id={station['guide_id']}"
         streams = [
             stream
-            for stream in self._tunein("Tune.ashx", args)
+            for stream in self._tunein("Tune.ashx", id=station["guide_id"])
             if "url" in stream and PLACEHOLDER_STREAM not in stream["url"]
         ]
         streams.sort(key=stream_priority)
-        stream_uris = [stream["url"] for stream in streams]
+        stream_uris = [Uri(stream["url"]) for stream in streams]
         if not stream_uris:
             logger.error(f"Failed to tune station id {station['guide_id']}")
         return list(OrderedDict.fromkeys(stream_uris))
@@ -470,8 +468,10 @@ class TuneIn:
             logger.debug("Empty search query")
             return []
         logger.debug(f"Searching TuneIn for '{query}'")
-        args = f"&query={query}{self._filter}"
-        search_results = self._tunein("Search.ashx", args)
+        params = {"query": query}
+        if self._filter:
+            params["filter"] = self._filter
+        search_results = self._tunein("Search.ashx", **params)
         # Only return stations
         results = [
             item
@@ -483,13 +483,15 @@ class TuneIn:
         return results
 
     @_tunein_cache
-    def _tunein(self, variant: str, args: str) -> list[TuneInItem]:
-        if variant in FORMAT_ARG_VARIANTS:
-            args += self._formats
-        uri = (self._base_uri % variant) + f"?render=json{args}"
-        logger.debug(f"TuneIn request: {uri!r}")
+    def _tunein(self, variant: str, **params: str) -> list[TuneInItem]:
+        if variant in FORMAT_ARG_VARIANTS and self._formats:
+            params["formats"] = self._formats
+        uri = self._base_uri % variant
+        logger.debug(f"TuneIn request: {uri!r} {params!r}")
         try:
-            r = self._client.get(uri, timeout=self._timeout)
+            r = self._client.get(
+                uri, params={"render": "json", **params}, timeout=self._timeout
+            )
             r.raise_for_status()
             return r.json()["body"]
         except Exception as e:

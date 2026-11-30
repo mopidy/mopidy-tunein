@@ -3,7 +3,6 @@ from __future__ import annotations
 import logging
 import re
 from typing import TYPE_CHECKING, Final, Literal, get_args
-from urllib import request
 from urllib.parse import urlsplit, urlunsplit
 
 from mopidy.models import Album, Artist, Image, Ref, Track
@@ -149,5 +148,4 @@ def mopidy_to_tunein_query(mopidy_query: Query[SearchField]) -> str:
         if field == "any"
         for value in values
     ]
-    query = " ".join(tunein_query)
-    return request.pathname2url(query)
+    return " ".join(tunein_query)

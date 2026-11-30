@@ -178,26 +178,30 @@ def request_url(httpx_mock: HTTPXMock, index: int = 0) -> str:
     return str(httpx_mock.get_requests()[index].url)
 
 
+def request_params(httpx_mock: HTTPXMock, index: int = 0) -> httpx.QueryParams:
+    return httpx_mock.get_requests()[index].url.params
+
+
 def test_no_filter_by_default(api: tunein.TuneIn) -> None:
-    assert api._filter == ""
+    assert api._filter is None
 
 
 @pytest.mark.parametrize(
     ("filter_", "expected"),
-    [("station", "&filter=s"), ("program", "&filter=p")],
+    [("station", "s"), ("program", "p")],
 )
 def test_known_filter_is_abbreviated(filter_: str, expected: str) -> None:
     assert tunein.TuneIn(1000, filter_)._filter == expected
 
 
 def test_unknown_filter_is_ignored() -> None:
-    assert tunein.TuneIn(1000, "nonsense")._filter == ""
+    assert tunein.TuneIn(1000, "nonsense")._filter is None
 
 
 def test_request_returns_the_body(api: tunein.TuneIn, httpx_mock: HTTPXMock) -> None:
     add_response(httpx_mock, "Browse.ashx", ROOT)
 
-    assert api._tunein("Browse.ashx", "&c=music") == ROOT
+    assert api._tunein("Browse.ashx", c="music") == ROOT
 
 
 def test_request_sends_the_expected_query(
@@ -205,7 +209,7 @@ def test_request_sends_the_expected_query(
 ) -> None:
     add_response(httpx_mock, "Browse.ashx", ROOT)
 
-    api._tunein("Browse.ashx", "&c=music")
+    api._tunein("Browse.ashx", c="music")
 
     assert request_url(httpx_mock) == BASE + "Browse.ashx?render=json&c=music"
 
@@ -215,7 +219,7 @@ def test_request_http_error_gives_no_results(
 ) -> None:
     add_response(httpx_mock, "Browse.ashx", ROOT, status_code=500)
 
-    assert api._tunein("Browse.ashx", "") == []
+    assert api._tunein("Browse.ashx") == []
 
 
 def test_request_connection_error_gives_no_results(
@@ -223,14 +227,14 @@ def test_request_connection_error_gives_no_results(
 ) -> None:
     httpx_mock.add_exception(httpx.ConnectError("boom"), url=api_url("Browse.ashx"))
 
-    assert api._tunein("Browse.ashx", "") == []
+    assert api._tunein("Browse.ashx") == []
 
 
 def test_request_result_is_cached(api: tunein.TuneIn, httpx_mock: HTTPXMock) -> None:
     add_response(httpx_mock, "Browse.ashx", ROOT)
 
-    api._tunein("Browse.ashx", "")
-    api._tunein("Browse.ashx", "")
+    api._tunein("Browse.ashx")
+    api._tunein("Browse.ashx")
 
     assert len(httpx_mock.get_requests()) == 1
 
@@ -240,9 +244,9 @@ def test_reload_clears_the_request_cache(
 ) -> None:
     add_response(httpx_mock, "Browse.ashx", ROOT, is_reusable=True)
 
-    api._tunein("Browse.ashx", "")
+    api._tunein("Browse.ashx")
     api.reload()
-    api._tunein("Browse.ashx", "")
+    api._tunein("Browse.ashx")
 
     assert len(httpx_mock.get_requests()) == 2
 
@@ -281,7 +285,7 @@ def test_categories_local_sends_the_configured_location(httpx_mock: HTTPXMock) -
 
     api.categories("local")
 
-    assert "latlon=51.5,-0.13" in request_url(httpx_mock)
+    assert request_params(httpx_mock)["latlon"] == "51.5,-0.13"
 
 
 def test_categories_local_without_a_location(
@@ -574,7 +578,7 @@ def test_formats_are_sent_with_browse_search_and_tune(httpx_mock: HTTPXMock) -> 
     api.search("bbc")
     api.tune({"guide_id": "s1"})
 
-    assert all("formats=mp3,aac" in request_url(httpx_mock, i) for i in range(3))
+    assert all(request_params(httpx_mock, i)["formats"] == "mp3,aac" for i in range(3))
 
 
 def test_formats_are_not_sent_when_not_configured(
@@ -646,6 +650,16 @@ def test_search_filter_is_part_of_the_query(httpx_mock: HTTPXMock) -> None:
     tunein.TuneIn(1000, "station").search("bbc")
 
     assert "filter=s" in request_url(httpx_mock)
+
+
+def test_search_sends_the_query_as_one_argument(
+    api: tunein.TuneIn, httpx_mock: HTTPXMock
+) -> None:
+    add_response(httpx_mock, "Search.ashx", [])
+
+    api.search("rock & roll/pop")
+
+    assert request_params(httpx_mock)["query"] == "rock & roll/pop"
 
 
 @pytest.mark.parametrize("url", ["http://a/b.mp3", "http://a/b.wma"])
