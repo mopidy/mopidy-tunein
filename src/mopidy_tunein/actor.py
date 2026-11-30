@@ -1,17 +1,15 @@
 from __future__ import annotations
 
 import logging
-import time
-import urllib.parse
 from typing import TYPE_CHECKING, ClassVar, override
 
 import pykka
-from mopidy import backend, exceptions
-from mopidy.audio import scan
+from mopidy import backend
+from mopidy.media import MediaReader
 from mopidy.models import Ref, SearchResult
-from mopidy.types import Uri, UriScheme
+from mopidy.types import DurationMs, Uri, UriScheme
 
-from mopidy_tunein import Extension, http, parsers, translator, tunein
+from mopidy_tunein import Extension, http, translator, tunein
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -37,10 +35,9 @@ class TuneInBackend(pykka.ThreadingActor, backend.Backend):
         super().__init__()
 
         self._client = get_httpx_client(config["proxy"])
-        self._timeout = config["tunein"]["timeout"]
 
-        self._scanner = scan.Scanner(
-            timeout=config["tunein"]["timeout"], proxy_config=config["proxy"]
+        self.media_reader = MediaReader.create(
+            config=config, timeout=DurationMs(config["tunein"]["timeout"])
         )
         self.tunein = tunein.TuneIn(
             timeout=config["tunein"]["timeout"],
@@ -55,6 +52,7 @@ class TuneInBackend(pykka.ThreadingActor, backend.Backend):
     @override
     def on_stop(self) -> None:
         self._client.close()
+        self.media_reader.close()
 
 
 class TuneInLibrary(backend.LibraryProvider):
@@ -224,130 +222,41 @@ class TuneInLibrary(backend.LibraryProvider):
 
 class TuneInPlayback(backend.PlaybackProvider):
     backend: TuneInBackend
-
-    def __init__(self, audio: AudioProxy, backend: TuneInBackend) -> None:
-        super().__init__(audio, backend)
-        self._stream_info: scan._Result | None = None
+    _live_uri: Uri | None = None
 
     @override
     def translate_uri(self, uri: Uri) -> Uri | None:
+        self._live_uri = None
         _variant, identifier = translator.parse_uri(uri)
         if identifier is None:
             return None
         station = self.backend.tunein.station(identifier)
         if not station:
             return None
-        stream_uris = self.backend.tunein.tune(station)
-        while stream_uris:
-            stream_uri = stream_uris.pop(0)
+        for stream_uri in self.backend.tunein.tune(station):
             logger.debug(f"Looking up URI: {stream_uri!r}")
-            new_uri = self.unwrap_stream(stream_uri)
-            if new_uri:
-                return new_uri
-            logger.debug("Mopidy translate_uri failed.")
-            new_uris = self.backend.tunein.parse_stream_url(stream_uri)
-            if new_uris == [stream_uri]:
-                logger.debug(f"Last attempt, play stream anyway: {stream_uri!r}")
-                return stream_uri
-            stream_uris.extend(new_uris)
+            if (target_uri := self._find_playback_target(stream_uri)) is not None:
+                return target_uri
         logger.debug("TuneIn lookup failed.")
         return None
 
-    def unwrap_stream(self, uri: Uri) -> Uri | None:
-        unwrapped_uri, self._stream_info = _unwrap_stream(
-            uri,
-            timeout=self.backend._timeout,
-            scanner=self.backend._scanner,
-            http_client=self.backend._client,
-        )
-        return unwrapped_uri
+    def _find_playback_target(self, uri: Uri) -> Uri | None:
+        target = self.backend.media_reader.find_playback_target(uri)
+        if target is None:
+            return None
+
+        # A radio stream cannot seek and has no duration.
+        info = target.info
+        if (
+            info is not None
+            and info.playable
+            and not info.seekable
+            and info.track.length is None
+        ):
+            self._live_uri = target.uri
+
+        return target.uri
 
     @override
     def is_live(self, uri: Uri) -> bool:
-        return (
-            self._stream_info is not None
-            and self._stream_info.uri == uri
-            and self._stream_info.playable
-            and not self._stream_info.seekable
-        )
-
-
-# Shamelessly taken from mopidy.stream.actor
-def _unwrap_stream(  # noqa: PLR0911
-    uri: Uri,
-    timeout: int,
-    scanner: scan.Scanner,
-    http_client: httpx.Client,
-) -> tuple[Uri | None, scan._Result | None]:
-    """
-    Get a stream URI from a playlist URI, ``uri``.
-
-    Unwraps nested playlists until something that's not a playlist is found or
-    the ``timeout`` is reached.
-    """
-
-    original_uri = uri
-    seen_uris: set[Uri] = set()
-    deadline = time.time() + timeout
-
-    while time.time() < deadline:
-        if uri in seen_uris:
-            logger.info(
-                f"Unwrapping stream from URI ({uri!r}) failed: "
-                "playlist referenced itself",
-            )
-            return None, None
-        seen_uris.add(uri)
-
-        logger.debug(f"Unwrapping stream from URI: {uri!r}")
-
-        try:
-            scan_timeout = deadline - time.time()
-            if scan_timeout < 0:
-                logger.info(
-                    f"Unwrapping stream from URI ({uri!r}) failed: "
-                    f"timed out in {timeout}ms",
-                )
-                return None, None
-            scan_result = scanner.scan(uri, timeout=scan_timeout)
-        except exceptions.ScannerError as exc:
-            logger.debug(f"GStreamer failed scanning URI ({uri!r}): {exc}")
-            scan_result = None
-
-        if scan_result is not None:
-            has_interesting_mime = (
-                scan_result.mime is not None
-                and not scan_result.mime.startswith("text/")
-                and not scan_result.mime.startswith("application/")
-            )
-            if scan_result.playable or has_interesting_mime:
-                logger.debug(f"Unwrapped potential {scan_result.mime} stream: {uri!r}")
-                return uri, scan_result
-
-        download_timeout = deadline - time.time()
-        if download_timeout < 0:
-            logger.info(
-                f"Unwrapping stream from URI ({uri!r}) failed: timed out in {timeout}ms"
-            )
-            return None, None
-        content = http.download(http_client, uri, timeout=download_timeout / 1000)
-
-        if content is None:
-            logger.info(
-                f"Unwrapping stream from URI ({original_uri!r}) failed: "
-                f"error downloading URI {uri!r}",
-            )
-            return None, None
-
-        uris = parsers.parse_playlist(content)
-        if not uris:
-            logger.debug(
-                f"Failed parsing URI ({uri!r}) as playlist; found potential stream.",
-            )
-            return uri, None
-
-        # TODO: Test streams and return first that seems to be playable
-        logger.debug(f"Parsed playlist ({uri!r}) and found new URI: {uris[0]!r}")
-        uri = Uri(urllib.parse.urljoin(uri, uris[0]))
-
-    return None, None
+        return uri == self._live_uri
