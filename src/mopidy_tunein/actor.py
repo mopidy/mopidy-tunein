@@ -58,9 +58,6 @@ class TuneInLibrary(backend.LibraryProvider):
     backend: TuneInBackend
     root_directory = Ref.directory(uri=Uri("tunein:root"), name="TuneIn")
 
-    def __init__(self, backend: TuneInBackend) -> None:
-        super().__init__(backend)
-
     @override
     def browse(self, uri: Uri) -> list[Ref]:
         variant, identifier = translator.parse_uri(uri)
