@@ -44,6 +44,31 @@ def test_translate_uri_gives_the_playback_target(
     media_reader.find_playback_target.assert_called_once_with(STREAM_URI)
 
 
+def test_translate_uri_tries_the_tuned_uris_in_order(
+    playback: actor.TuneInPlayback, media_reader: Mock, tunein_api: Mock
+) -> None:
+    other_stream_uri = Uri("http://example.com/other.m3u")
+    tunein_api.tune.return_value = [STREAM_URI, other_stream_uri]
+    media_reader.find_playback_target.side_effect = [
+        None,
+        PlaybackTarget(uri=PLAY_URI, info=None, entry=None),
+    ]
+
+    assert playback.translate_uri(STATION_URI) == PLAY_URI
+    assert [c.args for c in media_reader.find_playback_target.call_args_list] == [
+        (STREAM_URI,),
+        (other_stream_uri,),
+    ]
+
+
+def test_translate_uri_gives_none_without_a_playback_target(
+    playback: actor.TuneInPlayback, media_reader: Mock
+) -> None:
+    media_reader.find_playback_target.return_value = None
+
+    assert playback.translate_uri(STATION_URI) is None
+
+
 @pytest.mark.parametrize(
     ("playable", "seekable", "expected"),
     [

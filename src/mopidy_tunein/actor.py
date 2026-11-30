@@ -233,19 +233,10 @@ class TuneInPlayback(backend.PlaybackProvider):
         station = self.backend.tunein.station(identifier)
         if not station:
             return None
-        stream_uris = self.backend.tunein.tune(station)
-        while stream_uris:
-            stream_uri = stream_uris.pop(0)
+        for stream_uri in self.backend.tunein.tune(station):
             logger.debug(f"Looking up URI: {stream_uri!r}")
-            new_uri = self._find_playback_target(stream_uri)
-            if new_uri:
-                return new_uri
-            logger.debug("Mopidy translate_uri failed.")
-            new_uris = self.backend.tunein.parse_stream_url(stream_uri)
-            if new_uris == [stream_uri]:
-                logger.debug(f"Last attempt, play stream anyway: {stream_uri!r}")
-                return stream_uri
-            stream_uris.extend(new_uris)
+            if (target_uri := self._find_playback_target(stream_uri)) is not None:
+                return target_uri
         logger.debug("TuneIn lookup failed.")
         return None
 

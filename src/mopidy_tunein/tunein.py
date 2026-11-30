@@ -1,30 +1,21 @@
 from __future__ import annotations
 
-import configparser
-import io
 import logging
-import re
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Generator, Iterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlparse
-from xml.etree import ElementTree as ET
 
 import httpx
 from mopidy.types import Uri
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
 
 logger = logging.getLogger(__name__)
 
 type TuneInItem = dict[str, Any]
 """One category, section, show, or station from the TuneIn API."""
-
-type PlaylistParser = Callable[[bytes], Generator[str]]
-
-PLAYLIST_MAX_BYTES = 512 * 1024
-"""Anything larger than this is a stream, not a playlist."""
-
-PLAYLIST_CHUNK_SIZE = 8192
 
 FORMAT_ARG_VARIANTS = ("Browse.ashx", "Search.ashx", "Tune.ashx")
 """The API requests that honour the formats argument."""
@@ -34,35 +25,6 @@ FORMAT_PRIORITY = ("mp3", "aac")
 
 PLACEHOLDER_STREAM = "notcompatible"
 """TuneIn answers with this recording for a station it cannot serve."""
-
-
-class PlaylistError(Exception):
-    pass
-
-
-def read_playlist_body(
-    response: httpx.Response,
-    timeout: float,
-    max_bytes: int,
-) -> bytes | None:
-    """Read a playlist body, or give up if the URI turns out to be a stream.
-
-    A stream does not end, so stop at the first of the size limit and the
-    deadline, and report that there is no playlist to parse.
-    """
-    deadline = time.time() + timeout
-    chunks: list[bytes] = []
-    size = 0
-    for chunk in response.iter_bytes(PLAYLIST_CHUNK_SIZE):
-        chunks.append(chunk)
-        size += len(chunk)
-        if size > max_bytes:
-            logger.debug(f"Stopped reading {response.url} after {size} bytes")
-            return None
-        if time.time() > deadline:
-            logger.debug(f"Stopped reading {response.url} after {timeout}s")
-            return None
-    return b"".join(chunks)
 
 
 class cache:  # noqa: N801
@@ -102,89 +64,6 @@ class cache:  # noqa: N801
         self.cache.clear()
 
 
-def parse_m3u(data: bytes) -> Generator[str]:
-    # Copied from mopidy.audio.playlists
-    # Mopidy version expects a header but it's not always present
-    for line in data.splitlines():
-        if not line.strip() or line.startswith(b"#"):
-            continue
-
-        try:
-            line = line.decode()
-        except UnicodeDecodeError:
-            continue
-
-        yield line.strip()
-
-
-def parse_pls(data: bytes) -> Generator[str]:
-    # Copied from mopidy.audio.playlists
-    try:
-        cp = configparser.RawConfigParser(strict=False)
-        cp.read_string(data.decode())
-    except configparser.Error:
-        return
-
-    for section in cp.sections():
-        if section.lower() != "playlist":
-            continue
-        for i in range(cp.getint(section, "numberofentries")):
-            try:
-                # TODO: Remove this horrible hack to avoid adverts
-                if cp.has_option(section, f"length{i + 1}"):
-                    if cp.get(section, f"length{i + 1}") == "-1":
-                        yield cp.get(section, f"file{i + 1}").strip("\"'")
-                else:
-                    yield cp.get(section, f"file{i + 1}").strip("\"'")
-            except configparser.NoOptionError:
-                return
-
-
-def fix_asf_uri(uri: str) -> str:
-    return re.sub(r"http://(.+\?mswmext=\.asf)", r"mms://\1", uri, flags=re.IGNORECASE)
-
-
-def parse_old_asx(data: bytes) -> Generator[str]:
-    try:
-        cp = configparser.RawConfigParser()
-        cp.read_string(data.decode())
-    except configparser.Error:
-        return
-
-    for section in cp.sections():
-        if section.lower() != "reference":
-            continue
-        for option in cp.options(section):
-            if option.lower().startswith("ref"):
-                uri = cp.get(section, option).lower()
-                yield fix_asf_uri(uri.strip())
-
-
-def parse_new_asx(data: bytes) -> Generator[str]:
-    # Copied from mopidy.audio.playlists
-    element = None
-    try:
-        # Last element will be root.
-        for _event, element in ET.iterparse(io.BytesIO(data)):
-            element.tag = element.tag.lower()  # normalize
-    except ET.ParseError:
-        return
-    if element is None:
-        return
-
-    for ref in element.findall("entry/ref[@href]"):
-        yield fix_asf_uri(ref.get("href", "").strip())
-
-    for entry in element.findall("entry[@href]"):
-        yield fix_asf_uri(entry.get("href", "").strip())
-
-
-def parse_asx(data: bytes) -> Generator[str]:
-    if b"asx" in data[0:50].lower():
-        return parse_new_asx(data)
-    return parse_old_asx(data)
-
-
 def stream_priority(stream: TuneInItem) -> tuple[int, int]:
     """Order a station's streams, best first.
 
@@ -212,40 +91,6 @@ def page_offset(uri: str) -> int | None:
         return None
 
 
-def media_type(content_type: str) -> str:
-    """Get the media type from a content type, without its parameters.
-
-    For example, "audio/x-scpls; charset=UTF-8" gives "audio/x-scpls".
-    """
-    return content_type.split(";", maxsplit=1)[0].strip().lower()
-
-
-def find_playlist_parser(
-    extension: str,
-    content_type: str | None,
-) -> PlaylistParser | None:
-    extension_map: dict[str, PlaylistParser] = {
-        ".asx": parse_asx,
-        ".wax": parse_asx,
-        ".m3u": parse_m3u,
-        ".pls": parse_pls,
-    }
-    content_type_map: dict[str, PlaylistParser] = {
-        "video/x-ms-asf": parse_asx,
-        "application/x-mpegurl": parse_m3u,
-        "audio/x-mpegurl": parse_m3u,
-        "audio/x-scpls": parse_pls,
-    }
-
-    parser = extension_map.get(extension)
-    if not parser and content_type:
-        # Annoying case where the url gave us no hints so try and work it out
-        # from the header's content-type instead.
-        # This might turn out to be server-specific...
-        parser = content_type_map.get(media_type(content_type))
-    return parser
-
-
 class TuneIn:
     """Wrapper for the TuneIn API."""
 
@@ -261,7 +106,6 @@ class TuneIn:
     ID_UNKNOWN = "unknown"
 
     _tunein_cache = cache()
-    _playlist_cache = cache()
 
     def __init__(
         self,
@@ -285,7 +129,6 @@ class TuneIn:
     def reload(self) -> None:
         self._stations.clear()
         self._tunein_cache.clear()
-        self._playlist_cache.clear()
 
     def _flatten(self, data: Iterable[TuneInItem]) -> list[TuneInItem]:
         results = []
@@ -420,28 +263,6 @@ class TuneIn:
             return listings[0]
         return None
 
-    def parse_stream_url(self, url: str) -> list[Uri]:
-        logger.debug(f"Extracting URIs from {url!r}")
-        extension = urlparse(url).path[-4:]
-        if extension in [".mp3", ".wma"]:
-            return [Uri(url)]  # Catch these easy ones
-        results: list[Uri] = []
-        playlist_data, content_type = self._get_playlist(url) or (None, None)
-        if playlist_data:
-            parser = find_playlist_parser(extension, content_type)
-            if parser:
-                try:
-                    results = [Uri(u) for u in parser(playlist_data) if u and u != url]
-                except Exception as e:
-                    logger.error(f"TuneIn playlist parsing failed {e}")
-                if not results:
-                    playlist_str = playlist_data.decode(errors="ignore")
-                    logger.debug(f"Parsing failure, malformed playlist: {playlist_str}")
-        elif content_type:
-            results = [Uri(url)]
-        logger.debug(f"Got {results}")
-        return list(OrderedDict.fromkeys(results))
-
     def tune(self, station: TuneInItem) -> list[Uri]:
         logger.debug(f"Tuning station id {station['guide_id']}")
         streams = [
@@ -497,24 +318,3 @@ class TuneIn:
         except Exception as e:
             logger.info(f"TuneIn API request for {variant} failed: {e}")
         return []
-
-    @_playlist_cache
-    def _get_playlist(self, uri: str) -> tuple[bytes | None, str | None] | None:
-        """Get the body and the content type of a URI, or None if it failed.
-
-        The cache keeps what this gives back, so a failed request must give
-        back something falsy for the next try to reach the server.
-        """
-        data, content_type = None, None
-        try:
-            # Defer downloading the body until know it's not a stream
-            with self._client.stream("GET", uri, timeout=self._timeout) as r:
-                r.raise_for_status()
-                content_type = r.headers.get("content-type", "audio/mpeg")
-                logger.debug(f"{uri} has content-type: {content_type}")
-                if media_type(content_type) != "audio/mpeg":
-                    data = read_playlist_body(r, self._timeout, PLAYLIST_MAX_BYTES)
-        except Exception as e:
-            logger.info(f"TuneIn playlist request for {uri} failed: {e}")
-            return None
-        return (data, content_type)
