@@ -239,7 +239,7 @@ class TuneInPlayback(backend.PlaybackProvider):
             return None
         stream_uris = self.backend.tunein.tune(station)
         while stream_uris:
-            stream_uri = Uri(stream_uris.pop(0))
+            stream_uri = stream_uris.pop(0)
             logger.debug(f"Looking up URI: {stream_uri!r}")
             new_uri = self.unwrap_stream(stream_uri)
             if new_uri:

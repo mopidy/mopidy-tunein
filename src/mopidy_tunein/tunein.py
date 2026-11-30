@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from xml.etree import ElementTree as ET
 
 import httpx
+from mopidy.types import Uri
 
 logger = logging.getLogger(__name__)
 
@@ -419,29 +420,29 @@ class TuneIn:
             return listings[0]
         return None
 
-    def parse_stream_url(self, url: str) -> list[str]:
+    def parse_stream_url(self, url: str) -> list[Uri]:
         logger.debug(f"Extracting URIs from {url!r}")
         extension = urlparse(url).path[-4:]
         if extension in [".mp3", ".wma"]:
-            return [url]  # Catch these easy ones
-        results: list[str] = []
+            return [Uri(url)]  # Catch these easy ones
+        results: list[Uri] = []
         playlist_data, content_type = self._get_playlist(url) or (None, None)
         if playlist_data:
             parser = find_playlist_parser(extension, content_type)
             if parser:
                 try:
-                    results = [u for u in parser(playlist_data) if u and u != url]
+                    results = [Uri(u) for u in parser(playlist_data) if u and u != url]
                 except Exception as e:
                     logger.error(f"TuneIn playlist parsing failed {e}")
                 if not results:
                     playlist_str = playlist_data.decode(errors="ignore")
                     logger.debug(f"Parsing failure, malformed playlist: {playlist_str}")
         elif content_type:
-            results = [url]
+            results = [Uri(url)]
         logger.debug(f"Got {results}")
         return list(OrderedDict.fromkeys(results))
 
-    def tune(self, station: TuneInItem) -> list[str]:
+    def tune(self, station: TuneInItem) -> list[Uri]:
         logger.debug(f"Tuning station id {station['guide_id']}")
         streams = [
             stream
@@ -449,7 +450,7 @@ class TuneIn:
             if "url" in stream and PLACEHOLDER_STREAM not in stream["url"]
         ]
         streams.sort(key=stream_priority)
-        stream_uris = [stream["url"] for stream in streams]
+        stream_uris = [Uri(stream["url"]) for stream in streams]
         if not stream_uris:
             logger.error(f"Failed to tune station id {station['guide_id']}")
         return list(OrderedDict.fromkeys(stream_uris))
