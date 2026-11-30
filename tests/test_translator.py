@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 
 from mopidy_tunein import translator
+
+if TYPE_CHECKING:
+    from mopidy.types import Query, SearchField
 
 
 @pytest.mark.parametrize(
@@ -78,3 +83,9 @@ def test_station_to_image_uses_https() -> None:
 def test_station_to_image_without_an_image() -> None:
     assert translator.station_to_image({"guide_id": "s1"}) is None
     assert translator.station_to_image(None) is None
+
+
+def test_mopidy_to_tunein_query_joins_the_any_values() -> None:
+    query: Query[SearchField] = {"any": ["rock & roll", "1/2"], "artist": ["Elvis"]}
+
+    assert translator.mopidy_to_tunein_query(query) == "rock & roll 1/2"
