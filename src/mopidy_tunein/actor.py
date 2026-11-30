@@ -38,7 +38,6 @@ class TuneInBackend(pykka.ThreadingActor, backend.Backend):
 
         self._client = get_httpx_client(config["proxy"])
         self._timeout = config["tunein"]["timeout"]
-        self._filter = config["tunein"]["filter"]
 
         self._scanner = scan.Scanner(
             timeout=config["tunein"]["timeout"], proxy_config=config["proxy"]
