@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 import urllib.parse
-from typing import TYPE_CHECKING, ClassVar, override
+from typing import TYPE_CHECKING, ClassVar, assert_never, override
 
 import pykka
 from mopidy import backend, exceptions
@@ -71,8 +71,6 @@ class TuneInLibrary(backend.LibraryProvider):
             # A station is a track, so there is nothing to browse.
             logger.debug(f"Cannot browse URI: {uri!r}")
             return []
-        # pyright checks that every variant has a case here, because it
-        # reports refs as possibly unbound when one is missing.
         match variant:
             case "category":
                 refs = self._browse_category(identifier)
@@ -88,6 +86,8 @@ class TuneInLibrary(backend.LibraryProvider):
                 refs = self._browse_shows(identifier)
             case "episodes":
                 refs = self._browse_episodes(identifier)
+            case _:
+                assert_never(variant)
         return refs
 
     def _browse_root(self) -> list[Ref]:
